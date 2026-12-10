@@ -191,19 +191,19 @@ Bài là **mô phỏng**. Với mỗi phần, một hệ quả cụ thể cho k�
 
 - **AI**: Claude Code (Anthropic, model Claude Opus) hỗ trợ đọc tài liệu repo, viết khung
   `workflow.py`, `ARCHITECTURE.md` và bản nháp báo cáo này; chạy các lệnh `day24` và kiểm tra kết
-  quả; viết bài bonus MCP Apps (`advanced/`: server, UI, test, host demo, script chụp ảnh). Tôi đã đọc lại, hiểu và chịu trách nhiệm từng dòng logic quyết định `primary_issue`, số tiền
+  quả; viết hai bài bonus MCP Apps và AG-UI (`advanced/`: server, UI, test, host demo, script chụp ảnh). Tôi đã đọc lại, hiểu và chịu trách nhiệm từng dòng logic quyết định `primary_issue`, số tiền
   hoàn và bên chịu trách nhiệm.
 - **Tài liệu đã đọc**: `README.md`, `docs/GUIDE.md`, `docs/mock-server.md`, `docs/resilience.md`,
   `RUBRIC.md`, `RULES.md`, `SUBMISSION.md`, schema `contracts/schemas/l3a-output-v2.schema.json`,
   `trace-event-v1.schema.json`, `contracts/scoring/scoring-policy-v2.json`, mã nguồn
-  `src/student_agent/resilience.py`, `cli.py`, `fallback.py`. Bonus: `docs/advanced/01-mcp-apps.md`, mã nguồn `mcp/server/apps.py` của gói `mcp` 2.x.
+  `src/student_agent/resilience.py`, `cli.py`, `fallback.py`. Bonus: `docs/advanced/01-mcp-apps.md`, `docs/advanced/02-ag-ui.md`, mã nguồn `mcp/server/apps.py` của gói `mcp` 2.x và model event của gói `ag-ui-protocol` (`ag_ui.core`, `ag_ui.encoder`).
 - **Người đã trao đổi**: không trao đổi với học viên khác về bài này.
 
 ## 6. Bonus
 
 ### Bài 1 · MCP Apps: `case-review` (thư mục `advanced/`)
 
-Đã làm bài 1 (MCP Apps), không làm bài 2 (AG-UI). Chi tiết và cách chạy:
+Đã làm cả bài 1 (MCP Apps) và bài 2 (AG-UI, ở mục dưới). Chi tiết và cách chạy:
 [`advanced/README.md`](../../advanced/README.md).
 
 - **Server** `advanced/case_review/server.py`: `MCPServer("case-review", extensions=[Apps()])`, chỉ
@@ -247,3 +247,43 @@ Bài là **mô phỏng**. Với mỗi phần, một hệ quả cụ thể cho k�
 Trên 100 output của lần chạy final, `list_cases` gợi ý 22 case nên có người duyệt trước khi hoàn
 tiền: 9 case confidence 0,3 (`insufficient_evidence`), 6 case có `data_conflicts`, 7 case hoàn
 trên 200 BRL.
+
+### Bài 2 · AG-UI: timeline điều tra và chat (thư mục `advanced/agui/`)
+
+- **Backend** `advanced/agui/backend.py`, endpoint `POST /agui`: nhận `RunAgentInput`, trả SSE.
+  - Chạy **chính `solve_case`** của bài nộp, không sửa: `ObservingGateway` bọc `ResilientGateway`
+    để phát `TOOL_CALL_START/ARGS/END/RESULT`. `TOOL_CALL_RESULT` chỉ mang
+    `{evidence_ref, domain, found, retries}`, không mang `data`.
+  - `ObservingTrace` bọc `TraceWriter` (ghi `traces/agui-trace.jsonl`, tách khỏi trace nộp bài) để
+    phát `STEP_STARTED/FINISHED` theo cặp `task_assigned` → `handoff`, và một
+    `STATE_DELTA add /timeline/-` cho mỗi trace event.
+  - Kết thúc: `STATE_DELTA replace /output`, một tin nhắn tóm tắt, `RUN_FINISHED`. Mọi lỗi (kể
+    cả `NotImplementedError`) thành `RUN_ERROR`. Đóng tab thì task điều tra bị huỷ.
+- **Chat** trong cùng `threadId`: trả lời từ output đã lưu (số tiền hoàn, bên chịu trách nhiệm,
+  bằng chứng kèm agent đã dùng, xung đột, kết luận). LLM, nếu bật, chỉ phân loại câu hỏi qua
+  `llm_gateway.py` và luôn có luật dự phòng; lần demo chạy rules-only (`LLM_PROVIDER` trống).
+- **Frontend** `advanced/agui/index.html`: tự đọc SSE từ `fetch` (`ReadableStream`) và tự áp JSON
+  Patch, không dùng React hay CopilotKit.
+- **Test** `advanced/tests/test_agui.py`, lệnh `pytest -q advanced/tests`: **23 passed** (15 MCP
+  Apps + 8 AG-UI). Test chạy `solve_case` thật trên các tool thật của mock Evidence Gateway qua
+  `mcp.Client` in-process và kiểm:
+  - toàn bộ quy tắc thứ tự: `RUN_STARTED` đầu; đúng một `RUN_FINISHED`/`RUN_ERROR` ở cuối;
+    `TEXT_MESSAGE` cùng `messageId`; mỗi `toolCallId` đủ START/ARGS/END/RESULT; `STEP_*` khớp tên;
+  - áp `STATE_SNAPSHOT` + mọi `STATE_DELTA` thu được `status = done`, `output.case_id` đúng,
+    timeline đủ 5 loại event workflow;
+  - câu hỏi tiếp theo cùng thread trả lời "12.00 BRL", thread khác báo chưa có kết quả;
+  - `fault_rate = 0.5`: có retry mà vẫn `RUN_FINISHED`;
+  - 3 kiểu lỗi (`NotImplementedError`, server MCP tắt, `case_id = ../etc`) kết thúc bằng
+    `RUN_ERROR`;
+  - endpoint HTTP trả `text/event-stream`.
+- **Demo** (`python -m advanced.agui.demo`, Playwright + Chrome, mock-server `--fault-rate 0.05`):
+  điều tra lần lượt `L3A_MOCK_001` → `008`. Case 008 là case đầu tiên có lời gọi bị lỗi 503:
+  `get_order` retry 1 lần, lần điều tra vẫn `done` (`payment_mismatch`, hoàn 19,06 BRL, khớp output
+  ở lần chạy final). Sau đó hỏi 3 câu; chat trả "Hoàn 19.06 BRL gồm: OVERCHARGE_REFUND…",
+  "Bên chịu trách nhiệm: platform…" và 4 evidence kèm agent/tool đã dùng.
+  `traces/trace.jsonl` của bài nộp vẫn 1580 dòng.
+
+| Khung | Ảnh |
+|---|---|
+| Timeline: `get_order` có `retry ×1`, 5 step hoàn tất, 17 trace event, luồng event AG-UI | ![timeline](../../advanced/agui/screenshots/01_timeline_retry_L3A_MOCK_008.png) |
+| Chat: 3 câu hỏi tiếp theo, trả lời từ output | ![chat](../../advanced/agui/screenshots/02_chat_L3A_MOCK_008.png) |
