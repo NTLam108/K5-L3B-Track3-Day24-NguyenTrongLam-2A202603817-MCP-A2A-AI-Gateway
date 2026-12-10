@@ -191,14 +191,59 @@ Bài là **mô phỏng**. Với mỗi phần, một hệ quả cụ thể cho k�
 
 - **AI**: Claude Code (Anthropic, model Claude Opus) hỗ trợ đọc tài liệu repo, viết khung
   `workflow.py`, `ARCHITECTURE.md` và bản nháp báo cáo này; chạy các lệnh `day24` và kiểm tra kết
-  quả. Tôi đã đọc lại, hiểu và chịu trách nhiệm từng dòng logic quyết định `primary_issue`, số tiền
+  quả; viết bài bonus MCP Apps (`advanced/`: server, UI, test, host demo, script chụp ảnh). Tôi đã đọc lại, hiểu và chịu trách nhiệm từng dòng logic quyết định `primary_issue`, số tiền
   hoàn và bên chịu trách nhiệm.
 - **Tài liệu đã đọc**: `README.md`, `docs/GUIDE.md`, `docs/mock-server.md`, `docs/resilience.md`,
   `RUBRIC.md`, `RULES.md`, `SUBMISSION.md`, schema `contracts/schemas/l3a-output-v2.schema.json`,
   `trace-event-v1.schema.json`, `contracts/scoring/scoring-policy-v2.json`, mã nguồn
-  `src/student_agent/resilience.py`, `cli.py`, `fallback.py`.
+  `src/student_agent/resilience.py`, `cli.py`, `fallback.py`. Bonus: `docs/advanced/01-mcp-apps.md`, mã nguồn `mcp/server/apps.py` của gói `mcp` 2.x.
 - **Người đã trao đổi**: không trao đổi với học viên khác về bài này.
 
 ## 6. Bonus
 
-Không làm bài nâng cao (MCP Apps, AG-UI).
+### Bài 1 · MCP Apps: `case-review` (thư mục `advanced/`)
+
+Đã làm bài 1 (MCP Apps), không làm bài 2 (AG-UI). Chi tiết và cách chạy:
+[`advanced/README.md`](../../advanced/README.md).
+
+- **Server** `advanced/case_review/server.py`: `MCPServer("case-review", extensions=[Apps()])`, chỉ
+  đọc `outputs/`, `traces/`, chỉ ghi `review/flags.jsonl`.
+  - `review_case(case_id)` gắn `_meta.ui.resourceUri = ui://case-review/review.html`, trả
+    `structuredContent` (assessment, refund lines, responsible parties, data conflicts, timeline
+    trace, evidence → agent đã `tool_result_consumed`, hoặc `"không liên kết"`) và `content` text
+    cho host không hỗ trợ Apps.
+  - `flag_case(case_id, reason_code)` với `_meta.ui.visibility = ["app"]`, idempotent theo
+    `(case_id, reason_code)`.
+  - `list_cases()`, `list_flagged()` cho model.
+- **UI** `advanced/case_review/review.html`: HTML thuần tự chứa; `ui/initialize` →
+  `ui/notifications/initialized` → nhận `tool-input` / `tool-result` → `tools/call flag_case` →
+  `size-changed`; chỉ nhận message từ `window.parent`; render bằng `textContent`.
+- **Test** `advanced/tests/test_case_review.py` (client in-process `mcp.Client(server)`), lệnh
+  `pytest -q advanced/tests`: **15 passed**. Các test bao phủ đủ tiêu chí hoàn thành:
+  - `list_tools` có `resourceUri` và `visibility=["app"]`;
+  - `read_resource` trả MIME `text/html;profile=mcp-app`;
+  - phát hiện ref không có `tool_result_consumed`;
+  - từ chối 6 dạng `case_id` xấu (gồm `../secrets`, `..\secrets`);
+  - flag hai lần cùng `(case_id, reason_code)` chỉ tạo 1 dòng, và `outputs/` không đổi byte nào;
+  - `reason_code` sai dạng bị từ chối.
+- **Demo**: host tối giản `advanced/case_review/demo_host.py` (iframe `sandbox="allow-scripts"`,
+  cầu nối JSON-RPC, chặn `flag_case` nếu không do app gọi). Demo được điều khiển bằng Playwright +
+  Google Chrome (`python -m advanced.case_review.demo`). Demo duyệt 3 case (021, 007, 005) và đánh
+  dấu case 005 là `WRONG_RESPONSIBLE_PARTY`, đúng case tôi không chắc ở mục 3.3. Lần đánh dấu thứ
+  hai trả "Đã có flag này (idempotent, không ghi thêm)"; `review/flags.jsonl` có đúng 1 dòng.
+  Server cũng đã chạy thử qua Streamable HTTP (`--http --port 8002`) với `mcp.Client`. Tôi
+  **không** chạy `examples/basic-host` của ext-apps: host dùng trong demo là host tự viết theo cùng
+  giao thức.
+
+Ảnh chụp (trong khung tối ở cuối mỗi ảnh là log JSON-RPC giữa view và host):
+
+| Case | Ảnh |
+|---|---|
+| `L3A_MOCK_021`: xung đột nguồn `delivered_at`, 5 ref đều liên kết với agent | ![021](../../advanced/case_review/screenshots/01_review_L3A_MOCK_021.png) |
+| `L3A_MOCK_007`: `insufficient_evidence`, `LOW_CONFIDENCE` | ![007](../../advanced/case_review/screenshots/02_review_L3A_MOCK_007.png) |
+| `L3A_MOCK_005`: `HIGH_REFUND` 245,66 BRL | ![005](../../advanced/case_review/screenshots/03_review_L3A_MOCK_005.png) |
+| `flag_case` trên 005, lần 2 idempotent | ![flag](../../advanced/case_review/screenshots/04_flag_L3A_MOCK_005.png) |
+
+Trên 100 output của lần chạy final, `list_cases` gợi ý 22 case nên có người duyệt trước khi hoàn
+tiền: 9 case confidence 0,3 (`insufficient_evidence`), 6 case có `data_conflicts`, 7 case hoàn
+trên 200 BRL.
